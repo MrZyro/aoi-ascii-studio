@@ -1,0 +1,1 @@
+{"branch":"main","buildpacks":[],"description":"Turn any photo or video into ASCII art right in the browser. No upload — everything converts on the user's device.","env":{},"keywords":["ascii","video","photo","tool","web"],"name":"Aoi ASCII Studio","recommended_ram":512,"start_command":"python3 server.py","start_file":"server.py"}

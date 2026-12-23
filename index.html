@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Aoi ASCII Studio — Photo &amp; Video to ASCII Art</title>
+<meta name="description" content="Turn any photo or video into ASCII art right in your browser. Your file never leaves your device.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%23050810'/%3E%3Ctext x='50' y='68' font-size='52' text-anchor='middle' fill='%2378beff' font-family='monospace' font-weight='bold'%3E@%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <div class="logo">@</div>
+  <div>
+    <h1>Aoi ASCII Studio</h1>
+    <p>Photo &amp; video to ASCII art</p>
+  </div>
+</header>
+
+<main>
+  <section id="drop" class="drop" tabindex="0" role="button" aria-label="Upload a photo or video">
+    <div class="drop-icon">⇪</div>
+    <p class="drop-title">Drop your photo or video here</p>
+    <p class="drop-sub">or tap to choose a file · MP4, WebM, MOV, JPG, PNG, WebP</p>
+    <p class="privacy">🔒 Your file never leaves your device — everything converts in your browser.</p>
+    <input type="file" id="fileInput" accept="video/mp4,video/webm,video/quicktime,image/jpeg,image/png,image/webp" hidden>
+  </section>
+
+  <p id="error" class="error" hidden></p>
+  <p id="warn" class="warn" hidden></p>
+
+  <section id="studio" hidden>
+    <div class="controls card">
+      <label class="ctl grow">
+        <span>Detail <b id="widthVal">110</b></span>
+        <input type="range" id="width" min="50" max="200" value="110" step="5">
+      </label>
+      <label class="ctl">
+        <span>Theme</span>
+        <select id="theme">
+          <option value="blue" selected>Blue</option>
+          <option value="green">Green</option>
+          <option value="white">White</option>
+          <option value="amber">Amber</option>
+        </select>
+      </label>
+      <label class="ctl check">
+        <input type="checkbox" id="colorMode"> <span>Colour</span>
+      </label>
+      <label class="ctl check">
+        <input type="checkbox" id="detailChars"> <span>More characters</span>
+      </label>
+    </div>
+
+    <div class="panes">
+      <figure class="pane card">
+        <figcaption>Original</figcaption>
+        <img id="origImg" alt="Your uploaded photo" hidden>
+        <video id="origVideo" controls playsinline hidden></video>
+      </figure>
+      <figure class="pane card">
+        <figcaption>ASCII</figcaption>
+        <canvas id="asciiCanvas"></canvas>
+        <p id="previewHint" class="hint" hidden>Press play on the original — the ASCII preview follows live.</p>
+      </figure>
+    </div>
+
+    <div id="photoActions" class="actions" hidden>
+      <button id="dlPng" class="btn primary">Download PNG</button>
+      <button id="dlTxt" class="btn">Download TXT</button>
+    </div>
+
+    <div id="videoActions" class="actions" hidden>
+      <button id="convertBtn" class="btn primary">Convert &amp; Download</button>
+      <button id="cancelBtn" class="btn danger" hidden>Cancel</button>
+    </div>
+
+    <div id="progressWrap" class="card" hidden>
+      <div class="progress-head">
+        <span id="progressLabel">Converting…</span>
+        <span id="progressPct">0%</span>
+      </div>
+      <div class="bar"><div id="progressBar"></div></div>
+      <p class="hint">Conversion runs in real time on your device. Keep this tab open and the video playing.</p>
+    </div>
+
+    <figure id="resultPane" class="pane card" hidden>
+      <figcaption>Your ASCII video</figcaption>
+      <video id="resultVideo" controls playsinline></video>
+      <div class="actions">
+        <a id="dlVideo" class="btn primary" download>Download video</a>
+      </div>
+      <p id="resultNote" class="hint"></p>
+    </figure>
+
+    <div class="actions">
+      <button id="resetBtn" class="btn ghost">Use another file</button>
+    </div>
+  </section>
+
+  <section class="how card">
+    <h2>How it works</h2>
+    <ol>
+      <li>Drop a photo or video above.</li>
+      <li>Watch it turn into characters on screen. Adjust detail, theme and colour.</li>
+      <li>For a video, press <b>Convert &amp; Download</b> — you get the ASCII video file, with sound.</li>
+    </ol>
+    <p class="hint">No upload, no account, no watermark. Long videos take as long as they play, so short clips work best.</p>
+  </section>
+</main>
+
+<footer>Aoi ASCII Studio · Made with AoiNetwork</footer>
+<script src="app.js"></script>
+</body>
+</html>
