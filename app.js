@@ -25,7 +25,7 @@ const els = {
   progressBar: $("progressBar"), progressPct: $("progressPct"),
   progressLabel: $("progressLabel"), resultPane: $("resultPane"),
   resultVideo: $("resultVideo"), dlVideo: $("dlVideo"),
-  resultNote: $("resultNote"), resetBtn: $("resetBtn"),
+  resultNote: $("resultNote"), resetBtn: $("resetBtn"), fps: $("fps"),
 };
 
 const state = {
@@ -37,6 +37,10 @@ const state = {
   cancelRequested: false,
   rafId: null,
   lastLines: [],
+  effWidth: 110,       // adaptive detail (drops on slow devices)
+  frameMs: 8,          // EMA of draw time
+  framesDrawn: 0,
+  fpsShownAt: 0,
 };
 
 const sampleCanvas = document.createElement("canvas");
@@ -60,87 +64,194 @@ function showWarn(msg) {
   els.warn.hidden = !msg;
 }
 
-/* Draw `source` (img/video) as ASCII onto `canvas`. Returns text lines. */
-function drawAscii(source, srcW, srcH, canvas, o) {
+/* ---- fast ASCII renderer (60fps) ----
+   Old version called fillText + built a colour string for EVERY
+   character (~11,000 calls/frame at default detail = lag).
+   Now: brightness is quantised into buckets, consecutive characters
+   in the same bucket are drawn as ONE fillText run, colours come
+   from precomputed tables, buffers/canvases are reused, and the
+   autocontrast range is sampled + smoothed instead of rescanned. */
+const GAMMA_LUT = new Uint8Array(256);
+for (let i = 0; i < 256; i++) GAMMA_LUT[i] = Math.round(Math.pow(i / 255, 0.65) * 255);
+const THEME_STYLES = {};
+for (const [name, rgb] of Object.entries(THEMES)) {
+  THEME_STYLES[name] = [];
+  for (let b = 0; b < 8; b++) {
+    const k = 0.55 + 0.45 * (b / 7);
+    THEME_STYLES[name].push(`rgb(${(rgb[0]*k)|0},${(rgb[1]*k)|0},${(rgb[2]*k)|0})`);
+  }
+}
+const COLOR_STYLES = new Array(512);
+for (let i = 0; i < 512; i++) {
+  const r = Math.min(255, ((i >> 6) & 7) * 36 * 1.3 + 30);
+  const g = Math.min(255, ((i >> 3) & 7) * 36 * 1.3 + 30);
+  const b = Math.min(255, (i & 7) * 36 * 1.3 + 30);
+  COLOR_STYLES[i] = `rgb(${r|0},${g|0},${b|0})`;
+}
+let lumBuf = new Uint8Array(0);
+let smoothMin = 0, smoothMax = 255, smoothMean = 0.5, contrastInit = false;
+let cellW = 0;
+const CELL_H = FONT_SIZE * 1.15;
+
+function resetContrast() { contrastInit = false; }
+
+/* Draw `source` (img/video) as ASCII onto `canvas`.
+   Returns text lines only when wantLines (photo/TXT), else null. */
+function drawAscii(source, srcW, srcH, canvas, o, wantLines) {
   const cols = o.width;
   const rows = Math.max(1, Math.round((srcH / srcW) * cols * 0.5));
-  sampleCanvas.width = cols;
-  sampleCanvas.height = rows;
+  if (sampleCanvas.width !== cols || sampleCanvas.height !== rows) {
+    sampleCanvas.width = cols;
+    sampleCanvas.height = rows;
+  }
   sampleCtx.drawImage(source, 0, 0, cols, rows);
   const data = sampleCtx.getImageData(0, 0, cols, rows).data;
+  const n = cols * rows;
+  if (lumBuf.length < n) lumBuf = new Uint8Array(n);
 
-  // Luminance + autocontrast range + mean (for auto-invert)
-  const lum = new Float32Array(cols * rows);
-  let min = 1, max = 0, sum = 0;
-  for (let i = 0; i < cols * rows; i++) {
-    const l = (0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]) / 255;
-    lum[i] = l;
-    if (l < min) min = l;
-    if (l > max) max = l;
-    sum += l;
+  // Integer luminance into a reused buffer; contrast range from a
+  // 1-in-3 sample, smoothed across frames (no flicker, less work).
+  let min = 255, max = 0, sum = 0, sampled = 0;
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const l = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+    lumBuf[i] = l;
+    if (i % 3 === 0) {
+      if (l < min) min = l;
+      if (l > max) max = l;
+      sum += l; sampled++;
+    }
   }
-  const mean = sum / lum.length;
-  const invert = mean > 0.55;              // bright background -> flip
-  const range = Math.max(0.05, max - min);
+  const mean = sum / sampled / 255;
+  if (!contrastInit || wantLines) {
+    smoothMin = min; smoothMax = max; smoothMean = mean; contrastInit = true;
+  } else {
+    smoothMin += (min - smoothMin) * 0.15;
+    smoothMax += (max - smoothMax) * 0.15;
+    smoothMean += (mean - smoothMean) * 0.15;
+  }
+  const invert = smoothMean > 0.55;
+  const range = Math.max(13, smoothMax - smoothMin);
+  const scale = 255 / range;
 
-  const ctx = canvas.getContext("2d");
-  ctx.font = `bold ${FONT_SIZE}px ui-monospace, Menlo, Consolas, monospace`;
-  const cellW = ctx.measureText("M").width;
-  const cellH = FONT_SIZE * 1.15;
+  const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+  if (!cellW) {
+    ctx.font = `bold ${FONT_SIZE}px ui-monospace, Menlo, Consolas, monospace`;
+    cellW = ctx.measureText("M").width;
+  }
   const outW = Math.ceil(cols * cellW);
-  const outH = Math.ceil(rows * cellH);
+  const outH = Math.ceil(rows * CELL_H);
   if (canvas.width !== outW || canvas.height !== outH) {
     canvas.width = outW;
     canvas.height = outH;
-    ctx.font = `bold ${FONT_SIZE}px ui-monospace, Menlo, Consolas, monospace`;
   }
+  ctx.font = `bold ${FONT_SIZE}px ui-monospace, Menlo, Consolas, monospace`;
+  ctx.textBaseline = "top";
   ctx.fillStyle = "#050810";
   ctx.fillRect(0, 0, outW, outH);
-  ctx.textBaseline = "top";
 
-  const theme = THEMES[o.theme] || THEMES.blue;
-  const lines = [];
+  const chars = o.chars;
+  const lastChar = chars.length - 1;
+  const styles = THEME_STYLES[o.theme] || THEME_STYLES.blue;
+  const lines = wantLines ? [] : null;
+
   for (let y = 0; y < rows; y++) {
+    const rowOff = y * cols;
+    const yPx = y * CELL_H;
+    let run = "", runKey = -1, runX = 0;
     let line = "";
-    for (let x = 0; x < cols; x++) {
-      const i = y * cols + x;
-      let v = (lum[i] - min) / range;
-      if (invert) v = 1 - v;
-      v = Math.pow(v, 0.65);               // gamma: faint light still shows
-      const ch = o.chars[Math.min(o.chars.length - 1, Math.floor(v * o.chars.length))];
-      line += ch;
-      if (ch === " ") continue;
-      if (o.color) {
-        const r = Math.min(255, data[i * 4] * 1.3 + 30);
-        const g = Math.min(255, data[i * 4 + 1] * 1.3 + 30);
-        const b = Math.min(255, data[i * 4 + 2] * 1.3 + 30);
-        ctx.fillStyle = `rgb(${r|0},${g|0},${b|0})`;
-      } else {
-        const k = 0.55 + 0.45 * v;
-        ctx.fillStyle = `rgb(${(theme[0]*k)|0},${(theme[1]*k)|0},${(theme[2]*k)|0})`;
+    for (let x = 0; x <= cols; x++) {
+      let key = -1, ch = " ";
+      if (x < cols) {
+        const i = rowOff + x;
+        let v = (lumBuf[i] - smoothMin) * scale;
+        v = v < 0 ? 0 : v > 255 ? 255 : v;
+        if (invert) v = 255 - v;
+        v = GAMMA_LUT[v | 0];
+        ch = chars[(v * lastChar / 255) | 0];
+        if (ch !== " ") {
+          if (o.color) {
+            const p = i * 4;
+            key = ((data[p] >> 5) << 6) | ((data[p + 1] >> 5) << 3) | (data[p + 2] >> 5);
+          } else {
+            key = v >> 5;  // 8 brightness buckets
+          }
+        }
       }
-      ctx.fillText(ch, x * cellW, y * cellH);
+      if (wantLines && x < cols) line += ch;
+      if (key !== runKey) {
+        if (run) {
+          ctx.fillStyle = o.color ? COLOR_STYLES[runKey] : styles[runKey];
+          ctx.fillText(run, runX * cellW, yPx);
+        }
+        run = ""; runKey = key; runX = x;
+      }
+      if (key >= 0) run += ch;
     }
-    lines.push(line);
+    if (wantLines) lines.push(line);
   }
   return lines;
 }
 
-function renderPreview() {
-  if (state.kind === "photo" && els.origImg.naturalWidth) {
-    state.lastLines = drawAscii(els.origImg, els.origImg.naturalWidth,
-      els.origImg.naturalHeight, els.canvas, opts());
-  } else if (state.kind === "video" && els.origVideo.videoWidth) {
-    drawAscii(els.origVideo, els.origVideo.videoWidth,
-      els.origVideo.videoHeight, els.canvas, opts());
+function effectiveOpts() {
+  const o = opts();
+  if (state.kind === "video") o.width = Math.min(o.width, state.effWidth);
+  return o;
+}
+
+function noteFrame(ms) {
+  state.frameMs = state.frameMs * 0.9 + ms * 0.1;
+  state.framesDrawn++;
+  // Adaptive detail: keep 60fps even on slow phones. If frames run
+  // long, step the character width down; recover when there is room.
+  if (state.framesDrawn % 20 === 0 && !state.converting) {
+    const userW = parseInt(els.width.value, 10);
+    if (state.frameMs > 20 && state.effWidth > 60) state.effWidth = Math.max(60, state.effWidth - 15);
+    else if (state.frameMs > 14 && state.effWidth > 60) state.effWidth -= 10;
+    else if (state.frameMs < 7 && state.effWidth < userW) {
+      state.effWidth = Math.min(userW, state.effWidth + 5);
+    }
+  }
+  const now = performance.now();
+  if (els.fps && now - state.fpsShownAt > 500) {
+    const fps = Math.min(60, Math.round(1000 / Math.max(1, state.frameMs)));
+    const userW = parseInt(els.width.value, 10);
+    els.fps.textContent = state.kind === "video"
+      ? `${fps} FPS${state.effWidth < userW ? ` · auto detail ${state.effWidth}` : ""}`
+      : "";
+    state.fpsShownAt = now;
   }
 }
 
-/* Live ASCII preview while the original video plays (~24 fps). */
+function renderPreview() {
+  const t0 = performance.now();
+  if (state.kind === "photo" && els.origImg.naturalWidth) {
+    state.lastLines = drawAscii(els.origImg, els.origImg.naturalWidth,
+      els.origImg.naturalHeight, els.canvas, opts(), true);
+  } else if (state.kind === "video" && els.origVideo.videoWidth) {
+    drawAscii(els.origVideo, els.origVideo.videoWidth,
+      els.origVideo.videoHeight, els.canvas, effectiveOpts(), false);
+    noteFrame(performance.now() - t0);
+  }
+}
+
+/* Live ASCII preview synced to actual video frames (60fps). */
+let lastPreviewTime = -1;
 function previewLoop() {
   if (state.kind !== "video") return;
-  if (!els.origVideo.paused && !els.origVideo.ended) renderPreview();
-  state.rafId = requestAnimationFrame(previewLoop);
+  const v = els.origVideo;
+  const step = () => {
+    if (state.kind !== "video") return;
+    if (!v.paused && !v.ended && v.currentTime !== lastPreviewTime) {
+      lastPreviewTime = v.currentTime;
+      renderPreview();
+    }
+    schedule();
+  };
+  const schedule = () => {
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(step);
+    else state.rafId = requestAnimationFrame(step);
+  };
+  schedule();
 }
 
 function resetResult() {
@@ -163,6 +274,9 @@ function handleFile(file) {
     return;
   }
   resetResult();
+  resetContrast();
+  state.effWidth = parseInt(els.width.value, 10);
+  state.frameMs = 8;
   if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
   state.objectUrl = URL.createObjectURL(file);
   state.fileName = file.name.replace(/\.[^.]+$/, "") || "ascii";
@@ -347,7 +461,7 @@ async function convertVideo() {
   const o = opts();
   renderPreview();  // size the canvas before capturing
 
-  const stream = els.canvas.captureStream(24);
+  const stream = els.canvas.captureStream(60);
   let audioNote = "";
   // Grab the original sound: captureStream first, WebAudio as fallback.
   try {
@@ -381,14 +495,26 @@ async function convertVideo() {
   });
   recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
 
-  const drawTimer = setInterval(() => {
-    if (!video.paused) drawAscii(video, video.videoWidth, video.videoHeight, els.canvas, o);
-  }, 1000 / 24);
-  const progressTimer = setInterval(() => {
-    const pct = video.duration ? Math.min(100, (video.currentTime / video.duration) * 100) : 0;
-    els.progressBar.style.width = pct + "%";
-    els.progressPct.textContent = Math.round(pct) + "%";
-  }, 200);
+  o.width = Math.min(o.width, state.effWidth);  // lock adapted detail
+  let drawing = true, lastProgressAt = 0;
+  const drawStep = () => {
+    if (!drawing) return;
+    if (!video.paused && !video.ended) {
+      const t0 = performance.now();
+      drawAscii(video, video.videoWidth, video.videoHeight, els.canvas, o, false);
+      noteFrame(performance.now() - t0);
+    }
+    const now = performance.now();
+    if (now - lastProgressAt > 200) {
+      lastProgressAt = now;
+      const pct = video.duration ? Math.min(100, (video.currentTime / video.duration) * 100) : 0;
+      els.progressBar.style.width = pct + "%";
+      els.progressPct.textContent = Math.round(pct) + "%";
+    }
+    if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(drawStep);
+    else requestAnimationFrame(drawStep);
+  };
+  drawStep();
 
   const done = new Promise((resolve) => { recorder.onstop = resolve; });
   video.pause();
@@ -409,8 +535,7 @@ async function convertVideo() {
       if (state.cancelRequested || video.ended) { clearInterval(check); resolve(); }
     }, 200);
   });
-  clearInterval(drawTimer);
-  clearInterval(progressTimer);
+  drawing = false;
   video.pause();
   if (recorder.state !== "inactive") recorder.stop();
   await done;
@@ -464,6 +589,7 @@ document.addEventListener("drop", (e) => e.preventDefault());
 [els.width, els.theme, els.colorMode, els.detailChars].forEach((c) =>
   c.addEventListener("input", () => {
     els.widthVal.textContent = els.width.value;
+    state.effWidth = parseInt(els.width.value, 10);
     if (!state.converting) renderPreview();
   }));
 

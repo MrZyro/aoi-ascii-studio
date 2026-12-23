@@ -59,3 +59,5 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 footer{text-align:center;color:var(--muted);font-size:13px;margin:24px 0 8px}
 
 [hidden]{display:none !important}
+
+.fps{float:right;color:#78beff;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;font-weight:700}
